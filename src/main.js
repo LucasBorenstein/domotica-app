@@ -1667,28 +1667,35 @@ window.ejecutarLoginGoogle = async function () {
                 scopes: ['profile', 'email'],
                 grantOfflineAccess: true,
             });
-            const user = await GoogleAuth.signIn();
-            const idLimpio = user.email.replace(/[^a-zA-Z0-9_.-]/g, '_');
-            const docRef = db.collection("usuarios").doc(user.id);
+            const googleUser = await GoogleAuth.signIn();
+
+            const credential = firebase.auth.GoogleAuthProvider.credential(googleUser.authentication.idToken);
+            const firebaseResult = await firebase.auth().signInWithCredential(credential);
+            const fbUser = firebaseResult.user;
+
+            const idLimpio = (fbUser.email || googleUser.email).replace(/[^a-zA-Z0-9_.-]/g, '_');
+            const docRef = db.collection("usuarios").doc(fbUser.uid);
             const docSnap = await docRef.get();
             const nexoFinal = (docSnap.exists && docSnap.data().nexoID) ? docSnap.data().nexoID : idLimpio;
 
             await docRef.set({
-                nombre: user.displayName,
-                email: user.email,
+                nombre: fbUser.displayName || googleUser.displayName,
+                email: fbUser.email || googleUser.email,
                 nexoID: nexoFinal,
                 fechaRegistro: new Date().toISOString(),
                 tipoAcceso: "Google",
-                foto: user.imageUrl || ""
+                foto: fbUser.photoURL || googleUser.imageUrl || ""
             }, { merge: true });
 
             localStorage.setItem('nexoID', nexoFinal);
-            localStorage.setItem('nexoNombre', user.displayName);
-            localStorage.setItem('nexoEmail', user.email);
-            if (user.imageUrl) localStorage.setItem('nexoFoto', user.imageUrl);
-            await verificarRolServidorFirebase(user.id);
+            localStorage.setItem('nexoNombre', fbUser.displayName || googleUser.displayName);
+            localStorage.setItem('nexoEmail', fbUser.email || googleUser.email);
+            if (fbUser.photoURL || googleUser.imageUrl) {
+                localStorage.setItem('nexoFoto', fbUser.photoURL || googleUser.imageUrl);
+            }
+            await verificarRolServidorFirebase(fbUser.uid);
 
-            alert("¡Bienvenido a NEXO, " + user.displayName + "!");
+            alert("¡Bienvenido a NEXO, " + (fbUser.displayName || googleUser.displayName) + "!");
             mostrar('conectar');
             conectarMQTT();
             return;
@@ -1725,7 +1732,6 @@ window.ejecutarLoginGoogle = async function () {
         alert("Error de Google: " + (error.message || "Error de configuración"));
     }
 };
-
 window.cambiarIdViviendaCliente = async function () {
     const actual = localStorage.getItem('nexoID') || "";
     const nuevo = prompt("Ingresá el nuevo ID de Vivienda para vincular tus dispositivos:", actual);
