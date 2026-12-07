@@ -869,7 +869,7 @@ function mostrarBannerRed(desconectado) {
     }
 }
 
-// --- CONEXIÓN MQTT EMQX CLOUD TLS/WSS (SIN CREDENCIALES MAESTRAS HARDCODEADAS) ---
+// --- CONEXIÓN MQTT EMQX CLOUD TLS/WSS (ADMIN FIRESTORE + FALLBACK AUTOMÁTICO CLIENTE) ---
 const BROKER_URL = "fcb79bb6.aka.eu-central-1.emqxsl.com";
 const PORT = 8084;
 const CLIENT_ID = "NexoApp_" + Math.random().toString(16).substr(2, 8);
@@ -910,9 +910,11 @@ async function conectarMQTT() {
         }
     }
 
+    // Si el usuario no tiene credenciales propias en Firestore (como lukitas.admin),
+    // usa automáticamente la cuenta genérica para clientes:
     if (!mqttUser || !mqttPass) {
-        mostrarBannerRed(true);
-        return;
+        mqttUser = "nexo_cliente";
+        mqttPass = "NexoCliente2026";
     }
 
     const opcionesConexion = {
