@@ -12,6 +12,24 @@ function escaparHTML(str) {
         .replace(/'/g, "&#039;");
 }
 
+function normalizarNexoID(rawId, fallbackUid = "") {
+    let limpio = String(rawId || "").trim().replace(/[^a-zA-Z0-9_.-]/g, '_');
+    if (limpio) return limpio;
+    if (fallbackUid) {
+        return `hogar_${String(fallbackUid).replace(/[^a-zA-Z0-9]/g, '').slice(0, 12)}`;
+    }
+    return "";
+}
+
+function obtenerIdInvitadoTemporal() {
+    let guestId = sessionStorage.getItem('nexo_guest_id');
+    if (!guestId) {
+        guestId = "invitado_" + Math.random().toString(16).slice(2, 10);
+        sessionStorage.setItem('nexo_guest_id', guestId);
+    }
+    return guestId;
+}
+
 function esUsuarioMaestro() {
     return esAdminVerificadoServidor === true;
 }
@@ -53,7 +71,91 @@ function obtenerNexoIDActivo() {
     if (esUsuarioMaestro() && localStorage.getItem('nexoSandboxActivo') === 'true') {
         return "master_sandbox";
     }
-    return localStorage.getItem('nexoID') || "";
+    const guardado = localStorage.getItem('nexoID');
+    if (guardado && guardado !== "null" && guardado !== "undefined") {
+        return guardado;
+    }
+    return "";
+}
+
+function obtenerTopicoNexoID() {
+    return obtenerNexoIDActivo() || obtenerIdInvitadoTemporal();
+}
+
+function limpiarEstadoHogarEnPantalla() {
+    ['lista-escenas', 'lista-tomas', 'lista-termicos', 'lista-cerraduras'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = "";
+    });
+    dispositivosDetectados = {};
+    idsVinculadosEnHogar.clear();
+    estadoOnlineDispositivos = {};
+    renderizarRadarDetectados();
+}
+
+async function sincronizarPerfilYDispositivosCliente(user, nombreSugerido = "", fotoSugerida = "") {
+    if (!user) return "";
+    const db = firebase.firestore();
+    const docRef = db.collection("usuarios").doc(user.uid);
+    const docSnap = await docRef.get();
+
+    const emailActual = user.email || localStorage.getItem('nexoEmail') || "";
+    const emailNormalizado = normalizarNexoID(emailActual);
+    const idPorDefecto = emailNormalizado || normalizarNexoID("", user.uid);
+
+    let nexoFinal = "";
+    let nombreFinal = nombreSugerido || user.displayName || localStorage.getItem('nexoNombre') || emailActual || "Usuario NEXO";
+    let fotoFinal = fotoSugerida || user.photoURL || localStorage.getItem('nexoFoto') || "";
+
+    if (docSnap.exists) {
+        const data = docSnap.data() || {};
+        nombreFinal = data.nombre || nombreFinal;
+        fotoFinal = data.foto || fotoFinal;
+        nexoFinal = normalizarNexoID(data.nexoID, user.uid);
+    }
+
+    if (!nexoFinal) {
+        nexoFinal = idPorDefecto;
+        await docRef.set({
+            nombre: nombreFinal,
+            email: emailActual,
+            nexoID: nexoFinal,
+            foto: fotoFinal,
+            actualizadoEn: new Date().toISOString()
+        }, { merge: true });
+    } else if (!docSnap.exists) {
+        await docRef.set({
+            nombre: nombreFinal,
+            email: emailActual,
+            nexoID: nexoFinal,
+            rol: "cliente",
+            foto: fotoFinal,
+            fechaRegistro: new Date().toISOString()
+        }, { merge: true });
+    }
+
+    const nexoAnterior = localStorage.getItem('nexoID');
+    localStorage.setItem('nexoID', nexoFinal);
+    localStorage.setItem('nexoNombre', nombreFinal);
+    if (emailActual) localStorage.setItem('nexoEmail', emailActual);
+    if (fotoFinal) localStorage.setItem('nexoFoto', fotoFinal);
+
+    await verificarRolServidorFirebase(user.uid);
+    window.actualizarVistaRegistro();
+    window.actualizarInfoUsuarioConfig();
+
+    if (nexoAnterior && nexoAnterior !== nexoFinal) {
+        limpiarEstadoHogarEnPantalla();
+    }
+
+    if (mqttClient && mqttClient.isConnected()) {
+        mqttClient.disconnect();
+    } else {
+        conectarMQTT();
+    }
+
+    await window.cargarDispositivosNube();
+    return nexoFinal;
 }
 
 window.toggleModoSandboxMaestro = function () {
@@ -70,18 +172,14 @@ window.toggleModoSandboxMaestro = function () {
         btn.innerText = nuevo ? "VOLVER A MODO PRODUCCIÓN" : "ACTIVAR ENTORNO SANDBOX DE PRUEBAS";
     }
 
-    ['lista-escenas', 'lista-tomas', 'lista-termicos', 'lista-cerraduras'].forEach(id => {
-        const el = document.getElementById(id);
-        if (el) el.innerHTML = "";
-    });
-    dispositivosDetectados = {};
-    idsVinculadosEnHogar.clear();
-    renderizarRadarDetectados();
+    limpiarEstadoHogarEnPantalla();
+    window.actualizarInfoUsuarioConfig();
 
     if (mqttClient && mqttClient.isConnected()) {
         mqttClient.disconnect();
+    } else {
+        conectarMQTT();
     }
-    conectarMQTT();
     window.cargarDispositivosNube();
     registrarEventoHistorial("SISTEMA", nuevo ? "Activado Entorno Maestro Sandbox" : "Vuelta a Entorno Producción");
 };
@@ -219,7 +317,7 @@ window.solicitarPermisosNexo = async function (mostrarAviso = false) {
 
 // --- AUTOLOGIN SEGURO ---
 function verificarSesion() {
-    const idGuardado = localStorage.getItem('nexoID');
+    const idGuardado = obtenerNexoIDActivo();
     if (!history.state) {
         history.replaceState({ pantallaId: 'inicio' }, "", "#inicio");
     }
@@ -238,7 +336,7 @@ const traducciones = {
         bot_opt_escenas: "🩺 Diagnostics", bot_opt_bombas: "💡 My Lights", bot_opt_error: "⚡ Power Outage", bot_opt_soporte: "🚨 Support"
     },
     pt: {
-        conectar: "Meus Dispositivos", soporte: "Suporte Técnico", perfil: "Criar Perfil", seguridad: "Segurança Nexo", titulo: "Painel de Controle", luces: "Iluminação", tomas: "Tomadas", termo: "Sistemas", soporte_btn: "Suporte", estado_btn: "Estado", estado_titulo: "Status do Ecossistema", apagarTodo: "DESLIGAR TUDO", restaurar: "RESTAURAR", cerrarSesion: "Sair", btn: "PT",
+        conectar: "Meus Dispositivos", soporte: "Suporte Técnico", perfil: "Criar Perfil", segurança: "Segurança Nexo", titulo: "Painel de Controle", luces: "Iluminação", tomas: "Tomadas", termo: "Sistemas", soporte_btn: "Suporte", estado_btn: "Estado", estado_titulo: "Status do Ecossistema", apagarTodo: "DESLIGAR TUDO", restaurar: "RESTAURAR", cerrarSesion: "Sair", btn: "PT",
         bot_opt_escenas: "🩺 Diagnóstico", bot_opt_bombas: "💡 Minhas Luzes", bot_opt_error: "⚡ Queda de Luz", bot_opt_soporte: "🚨 Suporte"
     },
     de: {
@@ -549,7 +647,7 @@ function generarRespuestaInteligenteBot(consultaRaw) {
         return "⏱️ Tocá el ícono del reloj ⏱️ en cualquier luz o enchufe, elegí los días de la semana y horarios de encendido/apagado. El horario se guarda directo en la memoria interna del ESP32.";
     }
 
-    return `Entendido. Tu cuenta está operando bajo el hogar <b>${escaparHTML(obtenerNexoIDActivo())}</b> con ${onlineCount} equipo(s) en línea. Podés preguntarme por <i>diagnóstico, luces encendidas, cortes de luz, temporizador o cisterna</i>.`;
+    return `Entendido. Tu cuenta está operando bajo el hogar <b>${escaparHTML(obtenerTopicoNexoID())}</b> con ${onlineCount} equipo(s) en línea. Podés preguntarme por <i>diagnóstico, luces encendidas, cortes de luz, temporizador o cisterna</i>.`;
 }
 
 window.enviarMensajeBotLibre = function () {
@@ -602,8 +700,7 @@ window.botRespuesta = function (opcion) {
 
 // --- HISTORIAL DE EVENTOS (AUDITORÍA EN TIEMPO REAL) ---
 function registrarEventoHistorial(origen, detalle) {
-    const nexoID = obtenerNexoIDActivo();
-    if (!nexoID) return;
+    const nexoID = obtenerTopicoNexoID();
     const clave = `nexo_eventos_${nexoID}`;
     let eventos = [];
     try {
@@ -629,8 +726,7 @@ function registrarEventoHistorial(origen, detalle) {
 }
 
 window.limpiarHistorialEventos = function () {
-    const nexoID = obtenerNexoIDActivo();
-    if (!nexoID) return;
+    const nexoID = obtenerTopicoNexoID();
     localStorage.removeItem(`nexo_eventos_${nexoID}`);
     window.actualizarPantallaEstadoSistema();
 };
@@ -895,8 +991,7 @@ async function conectarMQTT() {
         return;
     }
 
-    const miID = obtenerNexoIDActivo();
-    if (!miID) return;
+    const miID = obtenerTopicoNexoID();
 
     let mqttUser = sessionStorage.getItem('nexo_mqtt_u');
     let mqttPass = sessionStorage.getItem('nexo_mqtt_p');
@@ -912,7 +1007,6 @@ async function conectarMQTT() {
         } catch (e) { }
     }
 
-    // Cuenta automática para clientes (si no tienen credenciales propias de admin en Firestore)
     if (!mqttUser || !mqttPass) {
         mqttUser = "nexo_cliente";
         mqttPass = "NexoCliente2026";
@@ -927,7 +1021,7 @@ async function conectarMQTT() {
         password: mqttPass,
         onSuccess: () => {
             mostrarBannerRed(false);
-            const idActual = obtenerNexoIDActivo();
+            const idActual = obtenerTopicoNexoID();
             mqttClient.subscribe(`nexo/${idActual}/dispositivos/#`);
             mqttClient.subscribe(`nexo/${idActual}/termicos/#`);
             mqttClient.subscribe(`nexo/${idActual}/online/#`);
@@ -941,14 +1035,13 @@ async function conectarMQTT() {
 
             enviarComando("nexo/escanear", "PING");
         },
-      onFailure: (err) => {
+        onFailure: (err) => {
             mostrarBannerRed(true);
             const banner = document.getElementById('banner-red-nexo');
-            const detalle = err?.errorMessage || err?.errorCode || JSON.stringify(err) || "Error de conexión";
+            const motivo = err?.errorMessage || err?.errorCode || "Revisá usuario/clave o red";
             if (banner) {
-                banner.innerText = `⚠️ Error EMQX: ${detalle}`;
+                banner.innerText = `⚠️ Reconectando con NEXO Cloud (${motivo})...`;
             }
-            console.error("❌ MQTT onFailure:", err, "User:", mqttUser);
             window.marcarTodosDispositivosOffline();
             if (!mqttClient.isConnected()) setTimeout(conectarMQTT, 4000);
         }
@@ -960,7 +1053,7 @@ async function conectarMQTT() {
         mostrarBannerRed(true);
         const banner = document.getElementById('banner-red-nexo');
         if (banner) {
-            banner.innerText = `⚠️ Excepción MQTT: ${e?.message || e}`;
+            banner.innerText = `⚠️ Error al iniciar MQTT: ${e?.message || e}`;
         }
         setTimeout(conectarMQTT, 4000);
     }
@@ -991,7 +1084,7 @@ setInterval(() => {
         const id = card.id;
         if (!id) return;
         const info = estadoOnlineDispositivos[id];
-        if (!info || (info.online && (ahora - info.ultimoVisto > 15000))) {
+        if (!info || (info.online && (ahora - info.ultimoVisto > 30000))) {
             window.marcarDispositivoOnline(id, false);
         }
         if (!estadoOnlineDispositivos[id]?.online) {
@@ -1016,6 +1109,7 @@ mqttClient.onMessageArrived = function (message) {
         try {
             const info = JSON.parse(payload);
             if (!info.id || info.id === "000000000000") return;
+            if (!miID && !esUsuarioMaestro()) return;
             if (info.nexoID && info.nexoID !== miID && !esUsuarioMaestro()) return;
 
             actualizarRegistroVinculados();
@@ -1071,7 +1165,7 @@ mqttClient.onMessageArrived = function (message) {
     }
 
     // 1.5 Lista de redes Wi-Fi cercanas desde el ESP32 seleccionado
-    if (topic === `nexo/${miID}/redes/${dispositivoWifiObjetivo}`) {
+    if (topic === `nexo/${obtenerTopicoNexoID()}/redes/${dispositivoWifiObjetivo}`) {
         const redes = payload.split('|').filter(r => r.trim() !== "");
         window.renderizarListaRedesWifi(redes);
         return;
@@ -1397,7 +1491,7 @@ window.actualizarPantallaEstadoSistema = function () {
 
     const listaEvEl = document.getElementById('lista-historial-eventos');
     if (listaEvEl) {
-        const nexoID = obtenerNexoIDActivo();
+        const nexoID = obtenerTopicoNexoID();
         let eventos = [];
         try {
             eventos = JSON.parse(localStorage.getItem(`nexo_eventos_${nexoID}`)) || [];
@@ -1434,21 +1528,23 @@ window.abrirModalTemporizador = async function (id) {
     document.getElementById('temp-hora-fin').value = "23:00";
 
     const nexoID = obtenerNexoIDActivo();
-    try {
-        const db = firebase.firestore();
-        const doc = await db.collection("casas").doc(nexoID).collection("dispositivos").doc(id).get();
-        if (doc.exists && doc.data().temporizador) {
-            const temp = doc.data().temporizador;
-            if (temp.inicio) document.getElementById('temp-hora-inicio').value = temp.inicio;
-            if (temp.fin) document.getElementById('temp-hora-fin').value = temp.fin;
-            if (Array.isArray(temp.dias)) {
-                temp.dias.forEach(d => {
-                    const btnDia = document.querySelector(`.btn-dia-temp[data-dia="${d}"]`);
-                    if (btnDia) btnDia.classList.add('seleccionado');
-                });
+    if (nexoID) {
+        try {
+            const db = firebase.firestore();
+            const doc = await db.collection("casas").doc(nexoID).collection("dispositivos").doc(id).get();
+            if (doc.exists && doc.data().temporizador) {
+                const temp = doc.data().temporizador;
+                if (temp.inicio) document.getElementById('temp-hora-inicio').value = temp.inicio;
+                if (temp.fin) document.getElementById('temp-hora-fin').value = temp.fin;
+                if (Array.isArray(temp.dias)) {
+                    temp.dias.forEach(d => {
+                        const btnDia = document.querySelector(`.btn-dia-temp[data-dia="${d}"]`);
+                        if (btnDia) btnDia.classList.add('seleccionado');
+                    });
+                }
             }
-        }
-    } catch (e) { }
+        } catch (e) { }
+    }
 
     window.actualizarResumenTemp();
     document.getElementById('modal-temporizador').style.display = 'flex';
@@ -1574,11 +1670,11 @@ async function ejecutarRegistro() {
 
     const email = document.getElementById('reg-email').value.trim();
     const password = document.getElementById('reg-password').value;
-    const nexoID = document.getElementById('reg-nexoID').value.trim().replace(/[^a-zA-Z0-9_.-]/g, '_');
+    const inputNexoRaw = document.getElementById('reg-nexoID')?.value.trim() || "";
     const usuario = document.getElementById('reg-usuario').value.trim();
 
-    if (!email || !password || !nexoID || !usuario) {
-        alert("⚠️ Por favor, completá todos los campos.");
+    if (!email || !password || !usuario) {
+        alert("⚠️ Por favor, completá nombre, correo y contraseña.");
         return;
     }
 
@@ -1587,6 +1683,7 @@ async function ejecutarRegistro() {
         return;
     }
 
+    const nexoID = normalizarNexoID(inputNexoRaw) || normalizarNexoID(email);
     const textoOriginal = btn.innerText;
     btn.disabled = true;
     btn.innerText = "PROCESANDO...";
@@ -1603,14 +1700,21 @@ async function ejecutarRegistro() {
                 rol: "cliente",
                 fechaRegistro: new Date().toISOString(),
                 tipoAcceso: "Manual"
-            });
+            }, { merge: true });
+
             localStorage.setItem('nexoID', nexoID);
             localStorage.setItem('nexoNombre', usuario);
             localStorage.setItem('nexoEmail', email);
             await verificarRolServidorFirebase(resultado.uid);
+            window.actualizarVistaRegistro();
+            window.actualizarInfoUsuarioConfig();
+
             alert("¡Bienvenido a NEXO, " + usuario + "!");
-            actualizarVistaRegistro();
-            conectarMQTT();
+            if (mqttClient && mqttClient.isConnected()) {
+                mqttClient.disconnect();
+            } else {
+                conectarMQTT();
+            }
             mostrar('conectar');
         } else {
             throw new Error(resultado.error || "Error desconocido en el registro.");
@@ -1642,25 +1746,13 @@ async function ejecutarLogin() {
         const resultado = await loginUsuario(email, password);
 
         if (resultado.success) {
-            const db = firebase.firestore();
-            const doc = await db.collection("usuarios").doc(resultado.uid).get();
-
-            let nombreReal = email;
-            let nexoID = email.replace(/[^a-zA-Z0-9_.-]/g, '_');
-
-            if (doc.exists) {
-                nombreReal = doc.data().nombre || email;
-                nexoID = doc.data().nexoID || nexoID;
-            }
-
-            localStorage.setItem('nexoID', nexoID);
-            localStorage.setItem('nexoNombre', nombreReal);
-            localStorage.setItem('nexoEmail', email);
-            await verificarRolServidorFirebase(resultado.uid);
-            window.actualizarVistaRegistro();
-
-            alert("¡Hola de nuevo, " + nombreReal + "!");
-            conectarMQTT();
+            const authUser = firebase.auth?.().currentUser || {
+                uid: resultado.uid,
+                email: email,
+                displayName: email
+            };
+            const nombreFinal = await sincronizarPerfilYDispositivosCliente(authUser, email);
+            alert("¡Hola de nuevo, " + (localStorage.getItem('nexoNombre') || nombreFinal) + "!");
             mostrar('conectar');
         } else {
             throw new Error(resultado.error || "Error en el inicio de sesión");
@@ -1675,8 +1767,6 @@ async function ejecutarLogin() {
 
 window.ejecutarLoginGoogle = async function () {
     try {
-        const db = firebase.firestore();
-
         if (typeof Capacitor !== 'undefined' && Capacitor.Plugins && Capacitor.Plugins.GoogleAuth) {
             const { GoogleAuth } = Capacitor.Plugins;
             await GoogleAuth.initialize({
@@ -1690,60 +1780,23 @@ window.ejecutarLoginGoogle = async function () {
             const firebaseResult = await firebase.auth().signInWithCredential(credential);
             const fbUser = firebaseResult.user;
 
-            const idLimpio = (fbUser.email || googleUser.email).replace(/[^a-zA-Z0-9_.-]/g, '_');
-            const docRef = db.collection("usuarios").doc(fbUser.uid);
-            const docSnap = await docRef.get();
-            const nexoFinal = (docSnap.exists && docSnap.data().nexoID) ? docSnap.data().nexoID : idLimpio;
+            const nombreGoogle = fbUser.displayName || googleUser.displayName || fbUser.email || googleUser.email;
+            const fotoGoogle = fbUser.photoURL || googleUser.imageUrl || "";
+            await sincronizarPerfilYDispositivosCliente(fbUser, nombreGoogle, fotoGoogle);
 
-            await docRef.set({
-                nombre: fbUser.displayName || googleUser.displayName,
-                email: fbUser.email || googleUser.email,
-                nexoID: nexoFinal,
-                fechaRegistro: new Date().toISOString(),
-                tipoAcceso: "Google",
-                foto: fbUser.photoURL || googleUser.imageUrl || ""
-            }, { merge: true });
-
-            localStorage.setItem('nexoID', nexoFinal);
-            localStorage.setItem('nexoNombre', fbUser.displayName || googleUser.displayName);
-            localStorage.setItem('nexoEmail', fbUser.email || googleUser.email);
-            if (fbUser.photoURL || googleUser.imageUrl) {
-                localStorage.setItem('nexoFoto', fbUser.photoURL || googleUser.imageUrl);
-            }
-            await verificarRolServidorFirebase(fbUser.uid);
-
-            alert("¡Bienvenido a NEXO, " + (fbUser.displayName || googleUser.displayName) + "!");
+            alert("¡Bienvenido a NEXO, " + nombreGoogle + "!");
             mostrar('conectar');
-            conectarMQTT();
             return;
         }
 
         const provider = new firebase.auth.GoogleAuthProvider();
         const result = await firebase.auth().signInWithPopup(provider);
         const user = result.user;
-        const idLimpio = user.email.replace(/[^a-zA-Z0-9_.-]/g, '_');
-        const docRef = db.collection("usuarios").doc(user.uid);
-        const docSnap = await docRef.get();
-        const nexoFinal = (docSnap.exists && docSnap.data().nexoID) ? docSnap.data().nexoID : idLimpio;
+        const nombreWeb = user.displayName || user.email;
+        await sincronizarPerfilYDispositivosCliente(user, nombreWeb, user.photoURL || "");
 
-        await docRef.set({
-            nombre: user.displayName || user.email,
-            email: user.email,
-            nexoID: nexoFinal,
-            fechaRegistro: new Date().toISOString(),
-            tipoAcceso: "GoogleWeb",
-            foto: user.photoURL || ""
-        }, { merge: true });
-
-        localStorage.setItem('nexoID', nexoFinal);
-        localStorage.setItem('nexoNombre', user.displayName || user.email);
-        localStorage.setItem('nexoEmail', user.email);
-        if (user.photoURL) localStorage.setItem('nexoFoto', user.photoURL);
-        await verificarRolServidorFirebase(user.uid);
-
-        alert("¡Bienvenido a NEXO, " + (user.displayName || user.email) + "!");
+        alert("¡Bienvenido a NEXO, " + nombreWeb + "!");
         mostrar('conectar');
-        conectarMQTT();
 
     } catch (error) {
         alert("Error de Google: " + (error.message || "Error de configuración"));
@@ -1753,10 +1806,13 @@ window.ejecutarLoginGoogle = async function () {
 window.cambiarIdViviendaCliente = async function () {
     const actual = localStorage.getItem('nexoID') || "";
     const nuevo = prompt("Ingresá el nuevo ID de Vivienda para vincular tus dispositivos:", actual);
-    if (!nuevo || nuevo.trim() === "" || nuevo.trim() === actual) return;
+    if (!nuevo || nuevo.trim() === "") return;
 
-    const idLimpio = nuevo.trim().replace(/[^a-zA-Z0-9_.-]/g, '_');
+    const idLimpio = normalizarNexoID(nuevo);
+    if (!idLimpio || idLimpio === actual) return;
+
     localStorage.setItem('nexoID', idLimpio);
+    limpiarEstadoHogarEnPantalla();
 
     try {
         const uid = firebase.auth?.().currentUser?.uid;
@@ -1766,9 +1822,12 @@ window.cambiarIdViviendaCliente = async function () {
     } catch (e) { }
 
     window.actualizarInfoUsuarioConfig();
-    if (mqttClient && mqttClient.isConnected()) mqttClient.disconnect();
-    conectarMQTT();
-    window.cargarDispositivosNube();
+    if (mqttClient && mqttClient.isConnected()) {
+        mqttClient.disconnect();
+    } else {
+        conectarMQTT();
+    }
+    await window.cargarDispositivosNube();
     alert(`✅ Hogar cambiado a: ${idLimpio}`);
 };
 
@@ -1803,6 +1862,8 @@ window.cerrarSesion = async function () {
         const badge = document.getElementById('badge-modo-maestro');
         if (badge) badge.style.display = 'none';
 
+        limpiarEstadoHogarEnPantalla();
+        window.actualizarInfoUsuarioConfig();
         alert("Sesión cerrada.");
         actualizarVistaRegistro();
         mostrar('inicio');
@@ -1843,7 +1904,7 @@ window.ejecutarAccionAuth = function () {
 };
 
 window.actualizarVistaRegistro = function () {
-    const sesionID = localStorage.getItem('nexoID');
+    const sesionID = obtenerNexoIDActivo();
     const nombreUsuario = localStorage.getItem('nexoNombre');
 
     const form = document.getElementById('form-registro');
@@ -1872,18 +1933,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     mostrar('inicio', false);
     verificarSesion();
     window.solicitarPermisosNexo(false);
+    conectarMQTT();
 
     if (obtenerNexoIDActivo()) {
-        conectarMQTT();
         window.cargarDispositivosNube();
     }
 
     if (typeof firebase !== 'undefined' && firebase.auth) {
         firebase.auth().onAuthStateChanged(async (user) => {
             if (user) {
-                await verificarRolServidorFirebase(user.uid);
-                await conectarMQTT();
-                await window.cargarDispositivosNube();
+                await sincronizarPerfilYDispositivosCliente(user);
             }
         });
     }
@@ -2208,7 +2267,7 @@ window.abrirModalWifi = function (idDispositivo = null) {
     if (idDispositivo) {
         const pastilla = document.getElementById(idDispositivo);
         const nombre = pastilla ? pastilla.querySelector('.input-nombre').value : idDispositivo;
-        const miNexoID = obtenerNexoIDActivo();
+        const miNexoID = obtenerTopicoNexoID();
 
         if (titulo) titulo.innerText = `Cambiar Wi-Fi: ${nombre}`;
         if (subtitulo) subtitulo.innerText = "El dispositivo se reiniciará y conectará a la nueva red";
@@ -2340,7 +2399,15 @@ window.enviarConfiguracionWifi = async function () {
     const ssid = document.getElementById('wifi-ssid-input').value.trim();
     const pass = document.getElementById('wifi-pass-input').value;
     const btn = document.getElementById('btn-enviar-wifi');
-    const nexoID = obtenerNexoIDActivo();
+    let nexoID = obtenerNexoIDActivo();
+
+    if (!nexoID) {
+        const uid = firebase.auth?.().currentUser?.uid || "";
+        const email = localStorage.getItem('nexoEmail') || firebase.auth?.().currentUser?.email || "";
+        nexoID = normalizarNexoID(email, uid) || obtenerIdInvitadoTemporal();
+        localStorage.setItem('nexoID', nexoID);
+        window.actualizarInfoUsuarioConfig();
+    }
 
     if (!ssid) {
         alert("⚠️ Seleccioná o escribí el nombre de la red Wi-Fi.");
@@ -2399,7 +2466,7 @@ window.enviarConfiguracionWifi = async function () {
             await new Promise(r => setTimeout(r, 80));
         }
 
-        alert(`🚀 ¡Listo! El dispositivo recibió tu Wi-Fi "${ssid}" y quedó vinculado a tu hogar.\n\nEn unos segundos aparecerá automáticamente en el Radar NEXO.`);
+        alert(`🚀 ¡Listo! El dispositivo recibió tu Wi-Fi "${ssid}" y quedó vinculado a tu hogar (${nexoID}).\n\nEn unos segundos aparecerá automáticamente en el Radar NEXO.`);
         await window.cerrarModalWifi();
 
         setTimeout(() => {
@@ -2437,7 +2504,7 @@ window.actualizarInfoUsuarioConfig = function () {
     const boxInvitado = document.getElementById('acciones-cuenta-invitado');
     const panelMaestro = document.getElementById('panel-usuario-maestro');
 
-    const nexoID = localStorage.getItem('nexoID');
+    const nexoID = obtenerNexoIDActivo();
     const nexoNombre = localStorage.getItem('nexoNombre');
     const nexoEmail = localStorage.getItem('nexoEmail');
     let nexoFoto = localStorage.getItem('nexoFoto');
@@ -2457,7 +2524,7 @@ window.actualizarInfoUsuarioConfig = function () {
         }
     }
 
-    if (nexoID && nexoID !== "null" && nexoID !== "undefined") {
+    if (nexoID) {
         if (nameEl) nameEl.innerText = nexoNombre || nexoID;
         if (emailEl) emailEl.innerText = nexoEmail || nexoID;
         if (hogarEl) hogarEl.innerText = `Hogar activo: ${obtenerNexoIDActivo()}`;
