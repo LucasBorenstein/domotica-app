@@ -2227,9 +2227,18 @@ window.conectarModuloDetectado = async function (devId, nombre) {
         if (subtitulo) subtitulo.innerText = `🔗 Conectando con ${nombre}...`;
         if (listaRedesDiv) listaRedesDiv.innerHTML = `<small style="opacity:0.6; font-size:11px;">Leyendo redes Wi-Fi del módulo...</small>`;
 
-        await BluetoothLe.connect({ deviceId: devId });
+        // Pausa breve para que Android libere el escaneo antes de abrir GATT
+        await new Promise(r => setTimeout(r, 400));
+
+        try {
+            await BluetoothLe.connect({ deviceId: devId, timeout: 10000 });
+        } catch (errPrimerIntento) {
+            await new Promise(r => setTimeout(r, 600));
+            await BluetoothLe.connect({ deviceId: devId, timeout: 10000 });
+        }
+
         bleDeviceConectado = devId;
-        await new Promise(r => setTimeout(r, 700));
+        await new Promise(r => setTimeout(r, 800));
 
         const resultado = await BluetoothLe.read({
             deviceId: devId,
