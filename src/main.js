@@ -941,8 +941,14 @@ async function conectarMQTT() {
 
             enviarComando("nexo/escanear", "PING");
         },
-        onFailure: () => {
+      onFailure: (err) => {
             mostrarBannerRed(true);
+            const banner = document.getElementById('banner-red-nexo');
+            const detalle = err?.errorMessage || err?.errorCode || JSON.stringify(err) || "Error de conexión";
+            if (banner) {
+                banner.innerText = `⚠️ Error EMQX: ${detalle}`;
+            }
+            console.error("❌ MQTT onFailure:", err, "User:", mqttUser);
             window.marcarTodosDispositivosOffline();
             if (!mqttClient.isConnected()) setTimeout(conectarMQTT, 4000);
         }
@@ -952,6 +958,10 @@ async function conectarMQTT() {
         mqttClient.connect(opcionesConexion);
     } catch (e) {
         mostrarBannerRed(true);
+        const banner = document.getElementById('banner-red-nexo');
+        if (banner) {
+            banner.innerText = `⚠️ Excepción MQTT: ${e?.message || e}`;
+        }
         setTimeout(conectarMQTT, 4000);
     }
 }
