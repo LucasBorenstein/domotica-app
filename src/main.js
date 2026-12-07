@@ -869,11 +869,11 @@ function mostrarBannerRed(desconectado) {
     }
 }
 
-// --- CONEXIÓN MQTT EMQX CLOUD TLS/WSS (ADMIN FIRESTORE + FALLBACK AUTOMÁTICO CLIENTE) ---
+// --- CONEXIÓN MQTT EMQX CLOUD TLS/WSS (4 PARÁMETROS COMPATIBLE CON ANDROID WEBVIEW) ---
 const BROKER_URL = "fcb79bb6.aka.eu-central-1.emqxsl.com";
 const PORT = 8084;
 const CLIENT_ID = "NexoApp_" + Math.random().toString(16).substr(2, 8);
-const mqttClient = new Paho.MQTT.Client("wss://" + BROKER_URL + ":" + PORT + "/mqtt", CLIENT_ID);
+const mqttClient = new Paho.MQTT.Client(BROKER_URL, PORT, "/mqtt", CLIENT_ID);
 let reconectandoMQTT = false;
 
 mqttClient.onConnectionLost = function () {
@@ -902,16 +902,17 @@ async function conectarMQTT() {
     let mqttPass = sessionStorage.getItem('nexo_mqtt_p');
 
     if (!mqttUser || !mqttPass) {
-        const uid = firebase.auth?.().currentUser?.uid;
-        if (uid) {
-            await verificarRolServidorFirebase(uid);
-            mqttUser = sessionStorage.getItem('nexo_mqtt_u');
-            mqttPass = sessionStorage.getItem('nexo_mqtt_p');
-        }
+        try {
+            const uid = firebase.auth?.().currentUser?.uid;
+            if (uid) {
+                await verificarRolServidorFirebase(uid);
+                mqttUser = sessionStorage.getItem('nexo_mqtt_u');
+                mqttPass = sessionStorage.getItem('nexo_mqtt_p');
+            }
+        } catch (e) { }
     }
 
-    // Si el usuario no tiene credenciales propias en Firestore (como lukitas.admin),
-    // usa automáticamente la cuenta genérica para clientes:
+    // Cuenta automática para clientes (si no tienen credenciales propias de admin en Firestore)
     if (!mqttUser || !mqttPass) {
         mqttUser = "nexo_cliente";
         mqttPass = "NexoCliente2026";
@@ -919,8 +920,9 @@ async function conectarMQTT() {
 
     const opcionesConexion = {
         useSSL: true,
-        timeout: 8,
-        keepAliveInterval: 10,
+        timeout: 10,
+        keepAliveInterval: 15,
+        cleanSession: true,
         userName: mqttUser,
         password: mqttPass,
         onSuccess: () => {
@@ -948,7 +950,10 @@ async function conectarMQTT() {
 
     try {
         mqttClient.connect(opcionesConexion);
-    } catch (e) { }
+    } catch (e) {
+        mostrarBannerRed(true);
+        setTimeout(conectarMQTT, 4000);
+    }
 }
 
 window.addEventListener('online', () => {
@@ -1734,6 +1739,7 @@ window.ejecutarLoginGoogle = async function () {
         alert("Error de Google: " + (error.message || "Error de configuración"));
     }
 };
+
 window.cambiarIdViviendaCliente = async function () {
     const actual = localStorage.getItem('nexoID') || "";
     const nuevo = prompt("Ingresá el nuevo ID de Vivienda para vincular tus dispositivos:", actual);
@@ -1856,6 +1862,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     mostrar('inicio', false);
     verificarSesion();
     window.solicitarPermisosNexo(false);
+
+    if (obtenerNexoIDActivo()) {
+        conectarMQTT();
+        window.cargarDispositivosNube();
+    }
 
     if (typeof firebase !== 'undefined' && firebase.auth) {
         firebase.auth().onAuthStateChanged(async (user) => {
@@ -2227,7 +2238,6 @@ window.conectarModuloDetectado = async function (devId, nombre) {
         if (subtitulo) subtitulo.innerText = `🔗 Conectando con ${nombre}...`;
         if (listaRedesDiv) listaRedesDiv.innerHTML = `<small style="opacity:0.6; font-size:11px;">Leyendo redes Wi-Fi del módulo...</small>`;
 
-        // Pausa breve para que Android libere el escaneo antes de abrir GATT
         await new Promise(r => setTimeout(r, 400));
 
         try {
@@ -2351,7 +2361,6 @@ window.enviarConfiguracionWifi = async function () {
     try {
         const { BluetoothLe } = Capacitor.Plugins;
         const encoder = new TextEncoder();
-        // Aprovisionamiento seguro: vincula el equipo directamente al nexoID del dueño
         const bytesTotales = encoder.encode(`${ssid}|${pass}|${nexoID}\n`);
 
         const bytesAHex = (arr) => Array.from(arr)
