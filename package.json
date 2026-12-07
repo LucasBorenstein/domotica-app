@@ -4,12 +4,15 @@
   "description": "",
   "main": "main.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "build-dev": "powershell -Command \"Copy-Item src/main.js www/main.js; Copy-Item src/auth.js www/auth.js\" && npx cap sync android",
+    "build-prod": "npx javascript-obfuscator src/main.js --output www/main.js --compact true --control-flow-flattening true --string-array true --string-array-encoding base64 --disable-console-output true && npx javascript-obfuscator src/auth.js --output www/auth.js --compact true --control-flow-flattening true --string-array true --string-array-encoding base64 --disable-console-output true && npx cap sync android"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@capacitor-community/bluetooth-le": "^8.3.0",
     "@capacitor/android": "^8.2.0",
     "@capacitor/app": "^8.0.1",
     "@capacitor/cli": "^8.2.0",
@@ -24,5 +27,8 @@
   "bugs": {
     "url": "https://github.com/LucasBorenstein/domotica-app/issues"
   },
-  "homepage": "https://github.com/LucasBorenstein/domotica-app#readme"
+  "homepage": "https://github.com/LucasBorenstein/domotica-app#readme",
+  "devDependencies": {
+    "javascript-obfuscator": "^5.11.0"
+  }
 }
